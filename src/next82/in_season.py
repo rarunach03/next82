@@ -16,8 +16,16 @@ features (injury_history.py; 2019-20 on) are added the same way: from past repor
 for snapshots, from this season's report log for today. They were kept after rolling
 validation (injury_features.py).
 
+Cleared to return. The model only learns "back" from games played, and the report's
+listed_level codes Available like not listed, so a long-absent player cleared to play
+still looks out. A rule on top (no retraining): absent OUT_STREAK_GAMES+ team games and
+listed Probable or Available with an injury on the latest report -> predicted as if his
+absence streak were 0, the same idea as the game beta's later games. Checked on the
+validation and test seasons by `python -m next82.in_season --cleared-rule`.
+
 Usage:
-    python -m next82.in_season     # build snapshots, validate, test, train, save the model
+    python -m next82.in_season                  # build snapshots, validate, test, train, save the model
+    python -m next82.in_season --cleared-rule   # check the cleared-to-return rule (no model is saved)
 """
 import json
 
@@ -34,6 +42,7 @@ NO_INJURY_MODEL_PATH = config.MODELS_DIR / "in_season_no_injury.txt"
 # Low and high ends of the likely range (10th and 90th percentiles).
 RANGE_MODEL_PATHS = (config.MODELS_DIR / "in_season_low.txt", config.MODELS_DIR / "in_season_high.txt")
 METRICS_PATH = config.MODELS_DIR / "in_season_metrics.json"
+CLEARED_RULE_PATH = config.MODELS_DIR / "cleared_rule_metrics.json"
 SNAPSHOTS_PATH = config.PROCESSED_DIR / "in_season_snapshots.parquet"
 
 SNAPSHOT_DAYS = 14
@@ -352,10 +361,76 @@ def print_scorecard(card: dict):
         print(f"{group:32s} {row['n']:7d} " + " ".join(f"{row[m]:23.2f}" for m in methods))
 
 
+def cleared_to_return(snaps: pd.DataFrame) -> np.ndarray:
+    """Long-absent players listed Probable or Available with an injury on the latest report
+    (injury_history.listed_cleared: not G League, two-way or not with team)."""
+    return ((snaps.has_played == 1) & (snaps.absence_streak >= OUT_STREAK_GAMES)
+            & (snaps.listed_cleared == 1)).to_numpy()
+
+
+def with_cleared_rule(snaps: pd.DataFrame) -> pd.DataFrame:
+    """Model inputs with the cleared-to-return rule: those players' absence streak set to 0."""
+    rule = cleared_to_return(snaps)
+    return snaps.assign(absence_streak=np.where(rule, 0, snaps.absence_streak))
+
+
+def check_cleared_rule(snaps: pd.DataFrame, params: dict, seasons: list[str]) -> dict:
+    """MAE and range coverage on `seasons` (trained before the first; range corrections from
+    the season before that), with and without the rule; overall and on the rows it changes."""
+    from next82.injury_features import previous
+
+    first = seasons[0]
+    train, test = snaps[snaps.SEASON < first], snaps[snaps.SEASON.isin(seasons)]
+    val, val_train = snaps[snaps.SEASON == previous(first)], snaps[snaps.SEASON < previous(first)]
+    point_model = fit(train, **params)
+    range_models = fit_range(train, **params)
+    adjust = range_adjustments(fit_range(val_train, **params), val)
+    y = test.games_after.to_numpy()
+    rule = cleared_to_return(test)
+    out = {"rows": int(len(test)), "affected": {s: int(rule[(test.SEASON == s).to_numpy()].sum()) for s in seasons}}
+    for name, x in (("without", test), ("with rule", with_cleared_rule(test))):
+        point = predict_rest(point_model, x)
+        low, high = predict_range(range_models, adjust, point, x)
+        err = np.abs(point - y)
+        out[name] = {
+            "mae": float(err.mean()), "coverage": intervals.coverage(low, high, y),
+            "affected_mae": float(err[rule].mean()) if rule.any() else None,
+            "affected_coverage": intervals.coverage(low[rule], high[rule], y[rule]) if rule.any() else None,
+            "affected_predicted": float(point[rule].mean()) if rule.any() else None,
+        }
+    out["affected_actual"] = float(y[rule].mean()) if rule.any() else None
+    return out
+
+
+def cleared_rule_main():
+    from next82.injury_features import VALIDATION_SEASONS
+
+    snaps = injury_history.add_to_snapshots(pd.read_parquet(SNAPSHOTS_PATH))
+    params = json.loads(METRICS_PATH.read_text())["params"]
+    show = lambda title, r: print(
+        f"{title}: affected {r['affected']}; MAE {r['without']['mae']:.3f} -> {r['with rule']['mae']:.3f}, "
+        f"coverage {r['without']['coverage']:.1%} -> {r['with rule']['coverage']:.1%}; affected rows MAE "
+        + (f"{r['without']['affected_mae']:.2f} -> {r['with rule']['affected_mae']:.2f} (predicted "
+           f"{r['without']['affected_predicted']:.1f} -> {r['with rule']['affected_predicted']:.1f}, "
+           f"actual {r['affected_actual']:.1f} games)" if r["affected_actual"] is not None else "-"))
+    validation = {}
+    for s in VALIDATION_SEASONS:
+        validation[s] = check_cleared_rule(snaps, params, [s])
+        show(f"Validation {s}", validation[s])
+    avg = {k: {m: float(np.mean([v[k][m] for v in validation.values()])) for m in ("mae", "coverage")}
+           for k in ("without", "with rule")}
+    print(f"Validation average: MAE {avg['without']['mae']:.3f} -> {avg['with rule']['mae']:.3f}, "
+          f"coverage {avg['without']['coverage']:.1%} -> {avg['with rule']['coverage']:.1%}")
+    test = check_cleared_rule(snaps, params, TEST_SEASONS)
+    show("Test " + " and ".join(TEST_SEASONS) + " (scored once)", test)
+    CLEARED_RULE_PATH.write_text(json.dumps({"validation": validation, "validation_average": avg, "test": test},
+                                            indent=2))
+
+
 def with_current_injury_features(snap: pd.DataFrame, date: pd.Timestamp) -> pd.DataFrame:
     """Today's snapshot plus injury features from this season's report log (0 if not listed)."""
     snap = snap.join(injury_history.current_features(injuries.saved_log(), date), on="PLAYER_ID")
-    snap[injury_history.INJURY_FEATURES] = snap[injury_history.INJURY_FEATURES].fillna(0)
+    snap[injury_history.ALL_FEATURES] = snap[injury_history.ALL_FEATURES].fillna(0)
     return snap
 
 
@@ -392,13 +467,19 @@ def predict_current(models_dir=config.MODELS_DIR) -> pd.DataFrame | None:
     snap = snapshot_features(player_games, team_games, totals, players, date, known_teams=roster_teams)
     snap = with_current_injury_features(snap, date)
     booster = lgb.Booster(model_file=str(path))
-    snap["predicted_rest"] = np.clip(booster.predict(snap[IN_SEASON_FEATURES]), 0, 1) * snap.team_games_left
+    # Model inputs with the cleared-to-return rule; the snapshot keeps the real absence streak.
+    snap["cleared_rule"] = cleared_to_return(snap)
+    listing = injury_history.current_listing(injuries.saved_log(), date)
+    status = listing.assign(PLAYER_ID=listing.PLAYER_ID.astype(int)).set_index("PLAYER_ID").status
+    snap["cleared_status"] = snap.PLAYER_ID.map(status).where(snap.cleared_rule)
+    x = with_cleared_rule(snap)
+    snap["predicted_rest"] = np.clip(booster.predict(x[IN_SEASON_FEATURES]), 0, 1) * snap.team_games_left
     snap["updated_total"] = snap.played_so_far + snap.predicted_rest
     range_paths = [models_dir / p.name for p in RANGE_MODEL_PATHS]
     if all(p.exists() for p in range_paths) and METRICS_PATH.exists():
         adjustments = json.loads((models_dir / METRICS_PATH.name).read_text())["range_adjustments"]
         range_models = [lgb.Booster(model_file=str(p)) for p in range_paths]
-        low, high = predict_range(range_models, adjustments, snap.predicted_rest.to_numpy(), snap)
+        low, high = predict_range(range_models, adjustments, snap.predicted_rest.to_numpy(), x)
         snap["updated_low"] = snap.played_so_far + low
         snap["updated_high"] = snap.played_so_far + high
     snap["as_of"] = date - pd.Timedelta(days=1)
@@ -453,4 +534,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    cleared_rule_main() if "--cleared-rule" in sys.argv[1:] else main()

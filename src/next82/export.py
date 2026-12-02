@@ -472,7 +472,7 @@ def main():
     updated = in_season.predict_current()
     updated_as_of = None
     updated_cols = ["updated_total", "predicted_rest", "team_games_left", "absence_streak", "has_played",
-                    "updated_low", "updated_high"]
+                    "updated_low", "updated_high", "cleared_status"]
     if updated is not None:
         updated_as_of = updated.as_of.iloc[0]
         cols = ["PLAYER_ID", *[c for c in updated_cols if c in updated]]
@@ -552,6 +552,8 @@ def main():
             "gamesLeft": None if pd.isna(r.team_games_left) else int(r.team_games_left),
             # Team games since the player's last game, once they've played this season.
             "absenceStreak": int(r.absence_streak) if pd.notna(r.absence_streak) and r.has_played == 1 else None,
+            # Long absent but listed Probable/Available: the updated forecast counts him as back.
+            "clearedStatus": r.cleared_status if isinstance(r.cleared_status, str) else None,
             "preLow": round_or_none(r.low_games, 0),
             "preHigh": round_or_none(r.high_games, 0),
             "updatedLow": round_or_none(r.updated_low, 0),

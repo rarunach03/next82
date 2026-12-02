@@ -99,7 +99,10 @@ export default function HowItWorks({ meta }: { meta: Meta }) {
       <Section title="Injury news">
         <p>
           The updated forecast's model sees who's listed on the NBA's official injury report (and how that changed over
-          the past week), but not how long an injury takes to heal. So recovery timelines come in three ways, each
+          the past week), but not how long an injury takes to heal. It learns that a player is back only from games
+          played, so one rule sits on top: a player who has missed 5 or more team games in a row and is listed Probable
+          or Available with an injury is forecast as if they had just played. It applies to only a handful of players a
+          season, so in past seasons it barely moved the overall error either way. So recovery timelines come in three ways, each
           labeled on the player's page with its sources. The injury report is read every day; a player listed Out with a
           serious injury (a torn ACL, an Achilles or patellar tendon rupture, a labrum or meniscus tear, a broken foot,
           leg, hand or wrist, a dislocated ankle, back surgery) gets an automatic return estimate based on how fast pro

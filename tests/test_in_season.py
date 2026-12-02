@@ -92,3 +92,20 @@ def test_current_forecast_is_between_games_played_and_the_maximum():
     assert (snap.updated_total >= snap.played_so_far - 1e-9).all()
     assert (snap.updated_total <= snap.played_so_far + snap.team_games_left + 1e-9).all()
     assert (snap.predicted_rest >= 0).all()
+
+
+# ---------------------------------------------------------------- cleared to return (rule, no retraining)
+
+
+def test_cleared_rule_only_for_long_absent_players_listed_probable_or_available():
+    from next82 import in_season as ins
+
+    snaps = pd.DataFrame({
+        "has_played":     [1, 1, 1, 1, 0],
+        "absence_streak": [16, 16, 2, ins.OUT_STREAK_GAMES, 20],
+        "listed_cleared": [1, 0, 1, 1, 1],   # 0: Out, Questionable, G League "Available" or not listed
+    })
+    assert ins.cleared_to_return(snaps).tolist() == [True, False, False, True, False]
+    x = ins.with_cleared_rule(snaps)
+    assert x.absence_streak.tolist() == [0, 16, 2, 0, 20]
+    assert snaps.absence_streak.tolist() == [16, 16, 2, ins.OUT_STREAK_GAMES, 20]   # the input isn't changed

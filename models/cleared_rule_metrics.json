@@ -1,0 +1,99 @@
+{
+  "validation": {
+    "2021-22": {
+      "rows": 6591,
+      "affected": {
+        "2021-22": 4
+      },
+      "without": {
+        "mae": 7.1705331392846,
+        "coverage": 0.8089819450766196,
+        "affected_mae": 7.991053941728224,
+        "affected_coverage": 1.0,
+        "affected_predicted": 15.114541776236631
+      },
+      "with rule": {
+        "mae": 7.171976001485457,
+        "coverage": 0.8089819450766196,
+        "affected_mae": 10.368530133191266,
+        "affected_coverage": 1.0,
+        "affected_predicted": 21.672676587695094
+      },
+      "affected_actual": 17.5
+    },
+    "2022-23": {
+      "rows": 6240,
+      "affected": {
+        "2022-23": 4
+      },
+      "without": {
+        "mae": 6.828765683964038,
+        "coverage": 0.8073717948717949,
+        "affected_mae": 8.649805799606105,
+        "affected_coverage": 0.5,
+        "affected_predicted": 16.028375518308415
+      },
+      "with rule": {
+        "mae": 6.827340450800581,
+        "coverage": 0.8076923076923077,
+        "affected_mae": 6.4264420646134335,
+        "affected_coverage": 1.0,
+        "affected_predicted": 22.00902129272398
+      },
+      "affected_actual": 19.75
+    },
+    "2023-24": {
+      "rows": 6383,
+      "affected": {
+        "2023-24": 1
+      },
+      "without": {
+        "mae": 7.12598383348223,
+        "coverage": 0.7651574494751684,
+        "affected_mae": 2.227938251279835,
+        "affected_coverage": 0.0,
+        "affected_predicted": 0.7720617487201648
+      },
+      "with rule": {
+        "mae": 7.12584168104353,
+        "coverage": 0.7653141156196146,
+        "affected_mae": 1.3205792350647343,
+        "affected_coverage": 1.0,
+        "affected_predicted": 1.6794207649352657
+      },
+      "affected_actual": 3.0
+    }
+  },
+  "validation_average": {
+    "without": {
+      "mae": 7.041760885576956,
+      "coverage": 0.7938370631411943
+    },
+    "with rule": {
+      "mae": 7.0417193777765235,
+      "coverage": 0.7939961227961806
+    }
+  },
+  "test": {
+    "rows": 12376,
+    "affected": {
+      "2024-25": 3,
+      "2025-26": 3
+    },
+    "without": {
+      "mae": 7.512844794256537,
+      "coverage": 0.8078539107950873,
+      "affected_mae": 5.065947987835853,
+      "affected_coverage": 0.8333333333333334,
+      "affected_predicted": 14.011202455382602
+    },
+    "with rule": {
+      "mae": 7.512780934292293,
+      "coverage": 0.8079347123464771,
+      "affected_mae": 4.9342261682543995,
+      "affected_coverage": 1.0,
+      "affected_predicted": 17.64158184434368
+    },
+    "affected_actual": 13.333333333333334
+  }
+}

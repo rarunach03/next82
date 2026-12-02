@@ -176,6 +176,8 @@ export interface SimilarComeback {
 
 export interface PlayerDetail extends PlayerSummary {
   teamName: string | null
+  /** Long absent but listed Probable or Available: the updated forecast treats the player as back. */
+  clearedStatus?: string | null
   /** Average forecast the factors start from, in games. */
   factorBase: number
   factors: Factor[]

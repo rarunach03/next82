@@ -162,6 +162,8 @@ function sentence(p: PlayerDetail, meta: Meta): string {
     return capitalize(`${out}, with a ${returnText(o)}; about ${rest} of the team's ${p.gamesLeft} remaining games are expected.`)
   if (o) return capitalize(`${out}, ${returnText(o)}, which leaves room for about ${rest} of the team's ${p.gamesLeft} remaining games.`)
   if (p.out?.reason === 'injury report') return capitalize(`listed ${out} on the latest injury report with no return date yet, and ${games}.`)
+  if (p.clearedStatus && p.absenceStreak !== null)
+    return `Has missed the team's last ${p.absenceStreak} games but is listed ${p.clearedStatus} on the injury report, so the updated forecast counts them as back, and is ${games}.`
   if (p.absenceStreak !== null && p.absenceStreak >= 2)
     return `Has missed the team's last ${p.absenceStreak} games but isn't listed Out on the latest injury report, and is ${games}.`
   if (p.playedSoFar === 0 && (p.teamGamesSoFar ?? 0) > 0)
