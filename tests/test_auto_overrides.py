@@ -211,3 +211,61 @@ def test_reevaluation_timeline_is_flagged_and_rejected_sources_are_dropped(tmp_p
     pd.DataFrame([{"player_id": 1, "source_url": "https://news/1", "reason": "x", "date_rejected": "2026-10-27"}]).to_csv(rejected, index=False)
     monkeypatch.setattr(auto_overrides, "REJECTED_PATH", rejected)
     assert auto_overrides.load_news(path).empty
+
+
+# ---------------------------------------------------------------- shorter wording for the same injury
+
+
+def _achilles(days, statuses=None, short_from=None, player=1, team="A"):
+    """Daily Out listings for an Achilles repair; from `short_from` on, the wording drops the type."""
+    rows = []
+    for i, d in enumerate(days):
+        short = short_from is not None and d >= short_from
+        rows.append({"PLAYER_ID": player, "team": team, "status": (statuses or ["Out"] * len(days))[i],
+                     "injury_type": "short" if short else "ACL", "body_part": "achilles tendon", "side": "right",
+                     "report_day": d})
+    log = _log(rows)
+    log["injury_type"] = log.injury_type.where(log.injury_type != "short", None)  # unclassified wording
+    log["reason"] = ["Injury/Illness - Right Achilles Tendon" + ("" if t is None else "; Repair / Surgery")
+                     for t in log.injury_type]
+    return log
+
+
+DAYS = ["2026-10-20", "2026-10-24", "2026-10-28", "2026-10-31"]
+
+
+def test_shortened_wording_keeps_the_earlier_specific_estimate():
+    # Out every day; the last listing drops "Repair / Surgery" (no type): the estimate stays.
+    log = _achilles(DAYS, short_from="2026-10-31")
+    full = _build(_achilles(DAYS), last_game={1: pd.Timestamp("2026-10-15")}).loc[1]
+    r = _build(log, last_game={1: pd.Timestamp("2026-10-15")}).loc[1]
+    assert r.kind == "automatic" and r.earliest_return == full.earliest_return
+    assert "Oct 28" in r.note and "Repair / Surgery" in r.note   # names the listing it came from
+
+
+def test_a_new_vaguer_injury_without_an_earlier_specific_listing_gets_no_guess():
+    # Never listed with a serious type: the body part alone isn't enough.
+    log = _achilles(DAYS, short_from="2026-10-01")
+    assert _build(log).empty
+
+
+def test_a_different_body_part_is_a_new_injury():
+    log = _achilles(DAYS[:3])
+    log = pd.concat([log, _log([{"PLAYER_ID": 1, "team": "A", "status": "Out", "injury_type": "sprain",
+                                 "body_part": "ankle", "side": "left", "report_day": "2026-10-31"}])],
+                    ignore_index=True)
+    assert _build(log).empty
+
+
+def test_no_carry_over_after_he_played_or_was_cleared_in_between():
+    log = _achilles(DAYS, short_from="2026-10-31")
+    # Played on Oct 29, after the last specific listing.
+    games = pd.DataFrame({"PLAYER_ID": [1], "GAME_DATE": ["2026-10-29"]})
+    assert _build(log, player_games=games).empty
+    # Listed Questionable in between.
+    assert _build(_achilles(DAYS, statuses=["Out", "Out", "Questionable", "Out"], short_from="2026-10-31")).empty
+    # Off his team's report on a day it published one (another player listed that day).
+    gap = pd.concat([_achilles(["2026-10-20", "2026-10-24", "2026-10-31"], short_from="2026-10-31"),
+                     _log([{"PLAYER_ID": 2, "team": "A", "status": "Out", "injury_type": "sprain",
+                            "body_part": "ankle", "side": "left", "report_day": "2026-10-28"}])], ignore_index=True)
+    assert 1 not in _build(gap).index

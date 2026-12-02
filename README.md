@@ -2,6 +2,23 @@
 
 **Live site: https://next82.vercel.app** (the old GitHub Pages address redirects there)
 
+## Project status
+
+Built in Fall 2026 for LaunchPad. The site keeps updating itself every day with no one at the
+keyboard: a scheduled job on the Mac fetches the NBA stats (stats.nba.com doesn't answer cloud
+servers) and pushes them, and the GitHub Actions refresh (`.github/workflows/refresh.yml`, at
+5:20 am and 4:40 pm Eastern and after each stats push) reads the injury report, rebuilds and
+checks the site data, and commits it; Vercel then redeploys. If the Mac is off, injury statuses
+still update from the cloud but games played don't until it's back on. If a rebuild or its checks
+fail, nothing is committed and the site keeps the last good data.
+
+Known limits:
+- The season forecast's "cleared to return" rule (a long-absent player listed Probable or
+  Available is forecast as if back) rests on very few past cases (about 3 a season) and
+  tended to over-predict on the test seasons.
+- A player who isn't on the injury report is only seen as back once he plays a game.
+- News that breaks after the 4:40 pm refresh shows up the next day.
+
 Next82 forecasts how many games every NBA player will play this season (2026-27), explains
 what drives each number, and turns it into fantasy basketball rankings.
 
@@ -203,6 +220,10 @@ season-ending).
    statuses (illness, rest, soreness, sprains, strains) are left to the model. Reports only list teams
    about to play, so each player's status is his team's most recent listing; the override clears when
    that listing drops him or he plays again. Unclassified reasons and unmatched names are logged.
+   When the wording for the same injury gets shorter (e.g. "Right Achilles Tendon; Repair / Surgery"
+   becomes "Right Achilles Tendon"), the player's earlier, specific listing this season is used, for
+   the same side and body part, as long as he stayed Out on every report his team published since and
+   hasn't played; a type is never guessed from a body part alone.
 2. **Team timelines from news**: `data/news_timelines.csv` replaces the automatic estimate (it's no
    longer an estimate), and is shown as "Team timeline" with its source. Format, one row per player
    (if there are several, the most recently found is used):
