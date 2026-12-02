@@ -191,7 +191,7 @@ export default function Rankings({ meta, teams }: { meta: Meta; teams: Team[] })
               {header('name', 'Player')}
               <th className="hidden py-3 pr-2 sm:pr-3 font-medium whitespace-nowrap uppercase sm:table-cell">
                 Status
-                <Info tip="Injured: listed Out with an injury or with a known return timeline (hover the badge for the source). Missing games: out 5+ straight games without being on the injury report." />
+                <Info tip="Injured: listed Out with an injury or with a known return timeline (hover the badge for the source). Missing games: out 5+ straight games but not listed Out on the latest injury report." />
               </th>
               <th className="hidden py-3 pr-2 sm:pr-3 font-medium whitespace-nowrap uppercase sm:table-cell">
                 Availability

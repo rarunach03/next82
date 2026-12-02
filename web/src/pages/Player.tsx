@@ -163,10 +163,10 @@ function sentence(p: PlayerDetail, meta: Meta): string {
   if (o) return capitalize(`${out}, ${returnText(o)}, which leaves room for about ${rest} of the team's ${p.gamesLeft} remaining games.`)
   if (p.out?.reason === 'injury report') return capitalize(`listed ${out} on the latest injury report with no return date yet, and ${games}.`)
   if (p.absenceStreak !== null && p.absenceStreak >= 2)
-    return `Has missed the team's last ${p.absenceStreak} games without being on the injury report, and is ${games}.`
+    return `Has missed the team's last ${p.absenceStreak} games but isn't listed Out on the latest injury report, and is ${games}.`
   if (p.playedSoFar === 0 && (p.teamGamesSoFar ?? 0) > 0)
-    return `Hasn't played yet this season and isn't listed as injured; ${games}.`
-  return `Not on the injury report; has played ${p.playedSoFar} of ${p.teamGamesSoFar} games and is ${games}.`
+    return `Hasn't played yet this season and isn't listed Out on the latest injury report; ${games}.`
+  return `Not listed Out on the latest injury report; has played ${p.playedSoFar} of ${p.teamGamesSoFar} games and is ${games}.`
 }
 
 /** Preseason vs. updated forecast, each with its likely range, and games played so far. */

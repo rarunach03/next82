@@ -73,7 +73,8 @@ OUT_COLUMNS = ["out_reason", "out_status", "out_injury", "out_report_url", "out_
 def out_info(forecasts: pd.DataFrame, team_ids: pd.Series, today: pd.Timestamp) -> pd.DataFrame:
     """Who's out right now and why, for the stash list:
         out_reason  'injury report' (listed Out on his team's latest report),
-                    'long absence, no report' (5+ straight team games missed, not listed),
+                    'long absence, no report' (5+ straight team games missed, not listed Out
+                    with an injury on the latest report; may be listed with another status),
                     or the override kind ('manual', 'automatic', 'news')
     plus the report's status and reason, and team games left after an expected return."""
     out = pd.DataFrame({"PLAYER_ID": forecasts.PLAYER_ID})

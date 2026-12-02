@@ -78,7 +78,7 @@ export default function StashTable({ rows }: { rows: StashRow[] }) {
         Players who are out right now but still worth a roster spot: what they're worth above a free-agent pickup,
         counting only the games they're expected to play after they return. Hover or tap "Injured" for where the
         information comes from (the official NBA injury report, a team timeline in the news, or a recovery estimate).
-        "Missing games": out for 5+ straight team games without being on the injury report.
+        "Missing games": out for 5+ straight team games but not listed Out on the latest injury report.
       </p>
     </>
   )
