@@ -121,6 +121,7 @@ python -m next82.back_to_back  # back-to-back rest rates and their validation
 python -m next82.auto_overrides  # each player's last game before the season (for injury start dates)
 python -m next82.injury_history  # past injury reports for the model (downloaded once, cached)
 python -m next82.injury_features # do injury-report features improve the updated forecast?
+python -m next82.in_season --cleared-rule  # check the cleared-to-return rule
 python -m next82.improve ablation  # season model: ablation, candidates, tune, finalize, final (once)
 python -m next82.game_level    # game-by-game beta: player-game rows, model, quality gates
 python -m next82.export        # write the website's data (web/public/data/)
@@ -291,6 +292,17 @@ classified as fractures too, so a tibia or fibula stress fracture gets the traum
   also cut the old model's over-forecast for healthy players early in recent seasons. Rookies use the
   model without them (`models/in_season_no_injury.txt`): with them, rookie validation got worse
   (5.79 -> 6.17 games).
+- **Cleared to return** (`in_season.cleared_to_return`): the injury features code Available like
+  not listed, and the model learns "back" only from games played, so a player out 5+ team games
+  who is listed Probable or Available (an injury listing, not G League, two-way or not with team)
+  still looked out. A rule on top of the model, with no retraining: their updated forecast is
+  predicted as if his absence streak were 0 (the game beta's rule for later games). It touches
+  very few rows (4, 4 and 1 snapshots in 2021-22, 2022-23 and 2023-24; 3 and 3 in the test
+  seasons), so overall MAE is unchanged to three decimals (validation 7.042, test 7.513) and
+  coverage holds (79%, 81%); on the rows it changes, MAE was 7.99 -> 10.37, 8.65 -> 6.43 and
+  2.23 -> 1.32 on validation and 5.07 -> 4.93 on test. Check: `python -m next82.in_season
+  --cleared-rule` (`models/cleared_rule_metrics.json`). A retrained model with "cleared" features
+  was tried first and not kept: it made the test seasons slightly worse.
 - **Back-to-backs** (`back_to_back.py`): a player "rested" when they missed the second night but played
   the next game; rates from the last three seasons, pulled toward the league average (9.8%) as if the
   league rate were 40 extra back-to-backs. Shown on the site; not added to the forecast, because it

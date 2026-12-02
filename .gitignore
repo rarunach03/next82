@@ -26,6 +26,7 @@ models/*
 !data/processed/b2b_rates_*.parquet
 !models/b2b_metrics.json
 !models/injury_features_metrics.json
+!models/cleared_rule_metrics.json
 !models/rookie_metrics.json
 !models/in_season*.txt
 !models/in_season_metrics.json

@@ -24,6 +24,16 @@ RECENT_DAYS = (1, 2, 3)        # current status: latest listing in the 3 days be
 WEEK_AGO_DAYS = (8, 9, 10)     # trend: latest listing about a week earlier
 STATUS_LEVEL = {"Out": 4, "Doubtful": 3, "Questionable": 2, "Probable": 1, "Available": 0}
 INJURY_FEATURES = ["listed_out", "listed_level", "serious_injury", "out_week_ago", "status_trend", "days_listed"]
+# Good news, which listed_level can't show (Available is level 0, the same as not listed).
+# Candidates checked by next82.cleared_features; the in-season model uses the kept ones.
+#   listed_cleared:      Probable or Available on the latest injury listing
+#   listed_questionable: Questionable on the latest injury listing
+#   out_then_cleared:    Out with an injury about a week ago, now cleared, Questionable or
+#                        missing from his team's latest report
+# Listings that aren't injuries (G League, two-way, not with team) never count as news.
+CLEARED_FEATURES = ["listed_cleared", "listed_questionable", "out_then_cleared"]
+ALL_FEATURES = INJURY_FEATURES + CLEARED_FEATURES
+NOT_INJURY = "not injury"
 DELAY = 1.0
 # Types counted as "serious" in the model's features: the recovery table's types when the
 # features were validated. Fixed, so adding recovery-table rows doesn't change the model.
@@ -83,6 +93,16 @@ def features_from(recent: pd.DataFrame, week_ago: pd.DataFrame, serious_types: s
     out["status_trend"] = out.listed_level - before.reindex(ids).fillna(0)
     # Rough days listed: a week or more if Out now and a week ago, about a day if only now.
     out["days_listed"] = np.where(out.listed_out & out.out_week_ago, 7, np.where(out.listed_out, 1, 0))
+
+    injury = lambda df: df[df.injury_type.fillna("") != NOT_INJURY].set_index("PLAYER_ID").status
+    now_injury, before_injury = injury(recent).reindex(ids), injury(week_ago).reindex(ids)
+    out["listed_cleared"] = now_injury.isin(["Probable", "Available"]).astype(int)
+    out["listed_questionable"] = (now_injury == "Questionable").astype(int)
+    # Off the report: his team (from the week-ago listing) has a recent report without him.
+    team_before = week_ago.drop_duplicates("PLAYER_ID").set_index("PLAYER_ID").team.reindex(ids)
+    off_report = now.reindex(ids).isna() & team_before.isin(set(recent.team))
+    back = now_injury.isin(["Probable", "Available", "Questionable"]) | off_report
+    out["out_then_cleared"] = ((before_injury == "Out") & back).astype(int)
     return out
 
 
@@ -103,13 +123,13 @@ def add_to_snapshots(snaps: pd.DataFrame) -> pd.DataFrame:
     """Past snapshots with injury features (missing before 2019-20, when no reports exist)."""
     serious = serious_types()
     parts = []
-    for (season, date), rows in snaps.drop(columns=INJURY_FEATURES, errors="ignore").groupby(["SEASON", "date"]):
+    for (season, date), rows in snaps.drop(columns=ALL_FEATURES, errors="ignore").groupby(["SEASON", "date"]):
         rows = rows.copy()
         if season >= FIRST_SEASON:
             rows = rows.join(snapshot_features(season, pd.Timestamp(date), None, serious), on="PLAYER_ID")
-            rows[INJURY_FEATURES] = rows[INJURY_FEATURES].fillna(0)
+            rows[ALL_FEATURES] = rows[ALL_FEATURES].fillna(0)
         else:
-            rows[INJURY_FEATURES] = np.nan
+            rows[ALL_FEATURES] = np.nan
         parts.append(rows)
     return pd.concat(parts).sort_index()
 
@@ -118,10 +138,19 @@ def current_features(log: pd.DataFrame | None, date: pd.Timestamp) -> pd.DataFra
     """Injury features as of the start of `date` from this season's saved report log
     (one report per day), so only reports from before `date` count."""
     if log is None or log.empty:
-        return pd.DataFrame(columns=INJURY_FEATURES, index=pd.Index([], name="PLAYER_ID"))
+        return pd.DataFrame(columns=ALL_FEATURES, index=pd.Index([], name="PLAYER_ID"))
     log = log.assign(report_day=pd.to_datetime(log.report_day))
     return snapshot_features(config.FORECAST_SEASON, pd.Timestamp(date), None, serious_types(),
                              reports_for=lambda day: log[log.report_day == day])
+
+
+def current_listing(log: pd.DataFrame | None, date: pd.Timestamp) -> pd.DataFrame:
+    """The latest listing (from the RECENT_DAYS before `date`) that current_features reads,
+    one row per player: PLAYER_ID, team, status, injury_type, report_day."""
+    if log is None or log.empty:
+        return latest_listing([])
+    log = log.assign(report_day=pd.to_datetime(log.report_day))
+    return latest_listing([log[log.report_day == pd.Timestamp(date) - pd.Timedelta(days=d)] for d in RECENT_DAYS])
 
 
 def main():
