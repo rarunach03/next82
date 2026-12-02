@@ -33,5 +33,14 @@ export function weekLines(ids: number[], beta: GameBeta): WeekLine[] {
 export function overrideText(g: UpcomingGame): string | null {
   if (g.override === 'injury report') return 'Out on the injury report'
   if (g.override === 'return date') return 'Before the expected return'
+  if (g.override?.startsWith('injury report: '))
+    return `${g.override.slice('injury report: '.length)} on the injury report after a long absence: how often such players played`
+  if (g.override?.startsWith('after injury report: '))
+    return `Assumes a return (${g.override.slice('after injury report: '.length)} on the injury report)`
   return null
+}
+
+/** Whether the override is good news on the injury report (rather than Out or a return date). */
+export function isGoodNews(g: UpcomingGame): boolean {
+  return !!g.override && g.override.includes('injury report: ')
 }

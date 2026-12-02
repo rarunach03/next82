@@ -477,11 +477,36 @@ function GameBetaSection({ model: m }: { model: GameBetaModel }) {
         </p>
         <CalibrationChart bins={m.calibration} />
         <p>
-          The official injury report isn't a model input (there's no history of it to learn from). Instead, the live
-          status goes on top: a player listed Out on the latest report gets under 5% for the next game, and a known return
-          date puts every game before it under 5%; after that, the model takes over. The next game uses everything known
-          today; later games assume today's status carries on, so they're rougher. It tends to slightly underrate a quick
-          return after a regular misses a single game.
+          The official injury report isn't a model input. Instead, the live status goes on top: a player listed Out on the
+          latest report gets under 5% for the next game, and a known return date puts every game before it under 5%; after
+          that, the model takes over. The next game uses everything known today; later games assume today's status carries
+          on, so they're rougher. It tends to slightly underrate a quick return after a regular misses a single game.
+        </p>
+        <p>
+          Good news counts too. The model only sees games played, so a player out for weeks looks out until he plays
+          again. When a player who has missed {m.longAbsenceGames ?? 5} or more team games in a row is listed Probable,
+          Available or Questionable on the latest report, the next game's chance is how often players listed that way
+          after a long absence actually played the next game in past injury reports (2019-20 to 2023-24, never the test
+          seasons)
+          {m.statusRates ? (
+            <>
+              :{' '}
+              {Object.entries(m.statusRates)
+                .map(([s, r]) => `${s} ${Math.round(r * 100)}%`)
+                .join(', ')}
+            </>
+          ) : null}
+          . Later games are then predicted as if he had just played, which on the validation season beat both keeping the
+          absence and mixing the two.
+          {m.statusTest && (
+            <>
+              {' '}
+              On the test seasons this cut the log loss of those next games from {m.statusTest.nextBefore} to{' '}
+              {m.statusTest.nextAfter}, and of the games after them from {m.statusTest.laterBefore} to{' '}
+              {m.statusTest.laterAfter}.
+            </>
+          )}{' '}
+          Listings for G League, two-way or other non-injury reasons don't count.
         </p>
       </Section>
     </div>

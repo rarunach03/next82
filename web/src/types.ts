@@ -267,8 +267,11 @@ export interface UpcomingGame {
   opponent: string | null
   /** Chance the player plays this game. */
   p: number
-  /** Set by the live injury status instead of the model. */
-  override: 'injury report' | 'return date' | null
+  /** Why the live injury status changed this game: Out on the report or before a return date
+   * (near 0); a long-absent player listed Probable, Available or Questionable gets that status's
+   * measured rate for the next game ("injury report: Probable") and later games are predicted as
+   * if he's back ("after injury report: Probable"). */
+  override: 'injury report' | 'return date' | `injury report: ${string}` | `after injury report: ${string}` | null
 }
 
 export interface GameBetaModel {
@@ -286,6 +289,13 @@ export interface GameBetaModel {
   seasonTotalMae: number
   calibration: { predicted: number; actual: number; n: number }[]
   outProbability: number
+  /** Next-game rate for a long-absent player listed with each good-news status, from past reports. */
+  statusRates?: Record<string, number>
+  statusRatesN?: Record<string, number>
+  /** Team games missed in a row that count as a long absence. */
+  longAbsenceGames?: number
+  /** Test-season log loss before and after: the changed next games, then the games after them. */
+  statusTest?: { nextBefore: number; nextAfter: number; laterBefore: number; laterAfter: number }
 }
 
 export interface GameBeta {

@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { chance, overrideText } from '../gameBeta'
+import { chance, isGoodNews, overrideText } from '../gameBeta'
 import type { UpcomingGame } from '../types'
 
 const day = (iso: string) =>
@@ -27,7 +27,9 @@ export default function NextGames({ games }: { games: UpcomingGame[] | undefined
               {games[0].opponent && <> vs. {games[0].opponent}</>}
             </span>
           </p>
-          {overrideText(games[0]) && <p className="mt-1 text-sm text-risky">{overrideText(games[0])}</p>}
+          {overrideText(games[0]) && (
+            <p className={`mt-1 text-sm ${isGoodNews(games[0]) ? 'text-muted' : 'text-risky'}`}>{overrideText(games[0])}</p>
+          )}
           <ul className="mt-4 divide-y divide-line border-t border-line">
             {games.slice(0, 5).map((g) => (
               <li key={g.date} className="flex items-center gap-3 py-2 text-sm">
@@ -42,7 +44,9 @@ export default function NextGames({ games }: { games: UpcomingGame[] | undefined
           </ul>
           <p className="mt-3 text-xs text-faint">
             From a game-by-game model; the next game uses everything known today, later games assume today's status
-            carries on. An Out listing or an expected return date sets games before it to under 5%.{' '}
+            carries on. An Out listing or an expected return date sets games before it to under 5%. After a long
+            absence, a Probable, Available or Questionable listing counts too: the next game gets how often players
+            listed that way played, and later games assume the player is back.{' '}
             <Link to="/how-it-works#game-beta" className="text-muted underline-offset-2 hover:underline">
               How it works
             </Link>
