@@ -20,6 +20,13 @@ recently found news row is the one used. A news timeline whose window has passed
 (latest return, or earliest if there's no latest, before today) while the player
 is still out has expired: it's ignored, with a log line, until a newer one is found.
 
+The report's wording for the same injury sometimes gets shorter (DiVincenzo's
+"Right Achilles Tendon; Repair / Surgery" became "Right Achilles Tendon"), which would
+drop the serious type and its estimate. So when the latest Out listing isn't a serious
+type, his earlier listing this season is used if it was one, for the same side and body
+part, and he has stayed Out since: listed Out on every report his team published in
+between and no game played. A type is never guessed from a body part alone.
+
 The report only lists teams that are about to play, so a player's status comes from
 his team's most recent listing in the season's log. An automatic override clears
 when that listing no longer includes him, or when he plays again.
@@ -91,6 +98,32 @@ def current_listings(log: pd.DataFrame) -> pd.DataFrame:
     return current[current.PLAYER_ID.isna() | ~current.PLAYER_ID.duplicated(keep="last")]
 
 
+def earlier_specific(log: pd.DataFrame, listing, recovery: pd.DataFrame, last_played=None):
+    """The player's latest earlier listing this season with a serious type in the recovery
+    table, for the same side and body part, if he has stayed Out since (every report his team
+    published since lists him Out, and no game played after it). None otherwise.
+    listing: his current Out listing (a row of current_listings)."""
+    if pd.isna(listing.PLAYER_ID) or not isinstance(listing.body_part, str):
+        return None
+    mine = log[log.PLAYER_ID == listing.PLAYER_ID].sort_values("report_day")
+    side = mine["side"].fillna("") if "side" in mine else pd.Series("", index=mine.index)
+    same_part = (mine.body_part == listing.body_part) & (side == (getattr(listing, "side", None) or ""))
+    specific = mine[same_part & (mine.status == "Out") & (mine.report_day < listing.report_day)]
+    specific = specific[[recovery_row(recovery, t, b) is not None for t, b in zip(specific.injury_type, specific.body_part)]]
+    if specific.empty:
+        return None
+    s = specific.iloc[-1]
+    if pd.notna(last_played) and pd.Timestamp(last_played) >= s.report_day:
+        return None  # played in between: a new injury, or a new listing for an old one
+    since = mine[mine.report_day >= s.report_day]
+    if not (since.status == "Out").all() or not same_part[since.index].all():
+        return None  # cleared, or listed for something else, in between
+    team_days = set(log.loc[(log.team == listing.team) & (log.report_day >= s.report_day), "report_day"])
+    if not team_days <= set(since.report_day):
+        return None  # off his team's report on some day: maybe cleared
+    return s
+
+
 def last_games(player_games: pd.DataFrame | None, before_season: pd.DataFrame | None) -> pd.Series:
     """Date of each player's last game played: this season if any, else before it."""
     out = pd.Series(dtype="datetime64[ns]")
@@ -137,6 +170,11 @@ def build(log: pd.DataFrame | None, recovery: pd.DataFrame, news: pd.DataFrame, 
         if pid in played_after and played_after[pid] >= r.report_day:
             continue  # played again since the report: clears
         table = recovery_row(recovery, r.injury_type, r.body_part)
+        # Shorter or vaguer wording for the same injury: keep the earlier, specific listing.
+        specific = None if table is not None else earlier_specific(log, r, recovery, played_after.get(pid))
+        if specific is not None:
+            table = recovery_row(recovery, specific.injury_type, specific.body_part)
+        injury_type = specific.injury_type if specific is not None else r.injury_type
         news_row = news_by_id.get(pid)
         if news_row is not None and expired(news_row, today):
             lines.append(f"News timeline for {r.player_name} has expired (still listed Out); "
@@ -144,7 +182,7 @@ def build(log: pd.DataFrame | None, recovery: pd.DataFrame, news: pd.DataFrame, 
             news_row = None
         if table is None and news_row is None:
             continue  # short-term or unknown types: the model handles those
-        first_listed = log[(log.PLAYER_ID == r.PLAYER_ID) & (log.injury_type == r.injury_type)].report_day.min()
+        first_listed = log[(log.PLAYER_ID == r.PLAYER_ID) & (log.injury_type == injury_type)].report_day.min()
         start = injury_start(last_game.get(pid, pd.NaT), first_listed, pid in already_out)
         if news_row is not None:
             earliest, latest, estimated = news_row.earliest_return, news_row.latest_return, False
@@ -155,7 +193,10 @@ def build(log: pd.DataFrame | None, recovery: pd.DataFrame, news: pd.DataFrame, 
             latest = (start + pd.Timedelta(days=int(table.latest_days))
                       if not table.can_be_season_ending and pd.notna(table.latest_days) else pd.NaT)
             estimated = True
-            note = (f"{injuries.clean_reason(r.reason)} (NBA injury report, {r.report_day:%b %-d}). {table.basis} "
+            listed = (f"{injuries.clean_reason(r.reason)} (NBA injury report, {r.report_day:%b %-d})" if specific is None
+                      else f"{injuries.clean_reason(specific.reason)} (NBA injury report, {specific.report_day:%b %-d}; "
+                           f"still Out since, latest listing {r.report_day:%b %-d}: {injuries.clean_reason(r.reason)})")
+            note = (f"{listed}. {table.basis} "
                     f"Counted from {start:%b %-d, %Y}"
                     + (" (the last game played; already out with it at the end of last season)."
                        if pid in already_out else
@@ -173,8 +214,9 @@ def build(log: pd.DataFrame | None, recovery: pd.DataFrame, news: pd.DataFrame, 
             "source_url": source, "source_url_2": source2, "date_added": r.report_day, "review_by": pd.NaT,
             "kind": kind, "reevaluation": news_row is not None and reevaluation(news_row),
         })
-        lines.append(f"Automatic override ({kind}): {r.player_name}, {r.injury_type} "
-                     f"({r.body_part or 'no body part'}), back no earlier than {pd.Timestamp(earliest):%Y-%m-%d}"
+        lines.append(f"Automatic override ({kind}): {r.player_name}, {injury_type} "
+                     + (f"(from the {specific.report_day:%b %-d} listing; latest wording is shorter) " if specific is not None else "")
+                     + f"({r.body_part or 'no body part'}), back no earlier than {pd.Timestamp(earliest):%Y-%m-%d}"
                      + (f", by {pd.Timestamp(latest):%Y-%m-%d}" if pd.notna(latest) else ", no latest return"))
     return pd.DataFrame(rows, columns=[*COLUMNS, "kind", "reevaluation"]), lines
 
