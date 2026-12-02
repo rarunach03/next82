@@ -60,7 +60,12 @@ short hover explanations, and the header shows how recent the data is. Old addre
   second model (`game_level.py`) trained on every player-game since 2000-01, calibrated on
   2023-24 and tested on 2024-25 and 2025-26 (log loss 0.385 vs. 0.511 and 0.745 for two simple
   play-rate guesses; calibration error 0.012). The live injury report overrides it (Out, or before
-  an expected return: under 5%). Player pages show the next five games and My Roster this week's
+  an expected return: under 5%). Good news counts too: a player who has missed 5+ team games in a
+  row and is listed Probable, Available or Questionable gets, for the next game, how often players
+  listed that way after a long absence played it in past reports (2019-20 to 2023-24: Probable 69%,
+  Available 69%, Questionable 54%), and later games are predicted as if he had just played (test
+  log loss on those next games 1.67 to 0.63, later games 1.54 to 0.58; rates and checks in
+  `models/game_level_metrics.json` under `injury_status`). Player pages show the next five games and My Roster this week's
   expected games. Shown only while `config.GAME_LEVEL_BETA` is on and every quality gate in
   `models/game_level_metrics.json` passes; if the daily step fails, the site hides it.
 - **Back-to-backs.** On player pages: how many each team has left and each player's chance of

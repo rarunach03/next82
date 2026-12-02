@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { chance, overrideText, thisWeek, weekLines } from './gameBeta.ts'
+import { chance, isGoodNews, overrideText, thisWeek, weekLines } from './gameBeta.ts'
 import type { GameBeta, UpcomingGame } from './types'
 
 const g = (date: string, p: number, override: UpcomingGame['override'] = null): UpcomingGame => ({ date, opponent: 'BOS', p, override })
@@ -35,4 +35,12 @@ test('overridden games say why', () => {
   assert.equal(overrideText(g('2026-11-20', 0.02, 'injury report')), 'Out on the injury report')
   assert.equal(overrideText(g('2026-11-20', 0.02, 'return date')), 'Before the expected return')
   assert.equal(overrideText(g('2026-11-20', 0.6)), null)
+})
+
+test('good news on the injury report says which status, and reads as good news', () => {
+  const next = g('2026-12-01', 0.69, 'injury report: Probable')
+  assert.equal(overrideText(next), 'Probable on the injury report after a long absence: how often such players played')
+  assert.equal(overrideText(g('2026-12-03', 0.8, 'after injury report: Probable')), 'Assumes a return (Probable on the injury report)')
+  assert.ok(isGoodNews(next) && isGoodNews(g('2026-12-03', 0.8, 'after injury report: Available')))
+  assert.ok(!isGoodNews(g('2026-12-01', 0.02, 'injury report')) && !isGoodNews(g('2026-12-01', 0.6)))
 })

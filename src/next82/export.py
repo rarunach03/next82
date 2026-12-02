@@ -225,10 +225,15 @@ def write_game_beta(forecasts: pd.DataFrame, rosters: pd.DataFrame | None, today
     if rows.empty:
         return False
     log = injuries.saved_log()
-    listing = auto_overrides.current_listings(log) if log is not None and len(log) else pd.DataFrame(columns=["PLAYER_ID", "status"])
+    listing = (auto_overrides.current_listings(log) if log is not None and len(log)
+               else pd.DataFrame(columns=["PLAYER_ID", "status", "injury_type", "report_day"]))
     listed_out = set(listing.loc[listing.status == "Out", "PLAYER_ID"].dropna().astype(int))
     earliest = forecasts.set_index("PLAYER_ID").override_earliest.dropna()
-    p, reasons = game_level.apply_injury_status(rows, game_level.predict(rows, booster, calibration), listed_out, earliest)
+    # Good news for long-absent players: measured next-game rates, later games as if back.
+    rates = metrics.get("injury_status", {}).get("rates")
+    news = game_level.news_status(rows, listing, rates)
+    p_model = game_level.predict(game_level.assume_back(rows, news), booster, calibration)
+    p, reasons = game_level.apply_injury_status(rows, p_model, listed_out, earliest, news, rates)
     if not ((p >= 0) & (p <= 1)).all():
         raise ValueError("game-level probabilities outside [0, 1]")
 
@@ -259,6 +264,17 @@ def write_game_beta(forecasts: pd.DataFrame, rosters: pd.DataFrame | None, today
             "calibration": [{"predicted": round(b["predicted"], 3), "actual": round(b["actual"], 3), "n": b["n"]}
                             for b in t["calibration"]],
             "outProbability": game_level.OUT_PROBABILITY,
+            **({"statusRates": {k: round(v["long_absent"]["rate"], 3) for k, v in rates.items()
+                                if game_level.rate_for(rates, k) is not None},
+                "statusRatesN": {k: v["long_absent"]["n"] for k, v in rates.items()},
+                "longAbsenceGames": game_level.LONG_ABSENCE_GAMES,
+                # Test seasons, log loss before and after: the changed next games, then the games after them.
+                "statusTest": {k: round(v, 2) for k, v in {
+                    "nextBefore": metrics["injury_status"]["test"]["changed_next_games"]["before"],
+                    "nextAfter": metrics["injury_status"]["test"]["changed_next_games"]["after"],
+                    "laterBefore": metrics["injury_status"]["test"]["later_games"]["before"]["log_loss"],
+                    "laterAfter": metrics["injury_status"]["test"]["later_games"]["after"]["log_loss"]}.items()}}
+               if rates else {}),
         },
         "players": players,
     })

@@ -16,8 +16,10 @@ team, though he may already have left (counted in the metrics as label noise).
 
 Features use only what's known before each game: the player's own games before that
 date, his team's results before it, and the schedule (known in advance). The injury
-report is not an input (there's no history of it for training); on the site, a live
-"Out" listing or an expected return date overrides the model (`apply_injury_status`).
+report is not an input; on the site, a live "Out" listing or an expected return date
+overrides the model, and so does good news (Probable, Available, Questionable) for a
+long-absent player, with rates measured from past reports (`apply_injury_status`,
+`measure_injury_status`).
 
 Past seasons' "schedule" is the games actually played, so in 2019-20 (a training season)
 games left reflect the COVID-shortened season; no test or calibration season is affected.
@@ -27,7 +29,8 @@ test on 2024-25 and 2025-26. The preseason model's 15.6-game average miss is mea
 on the same two seasons.
 
 Usage:
-    python -m next82.game_level     # build rows, train, calibrate, run the quality gates, save
+    python -m next82.game_level                   # build rows, train, calibrate, run the quality gates, save
+    python -m next82.game_level --injury-status   # redo only the injury-report rates (saved model and rows)
 """
 import json
 
@@ -457,6 +460,194 @@ def evaluate(rows: pd.DataFrame) -> tuple[lgb.LGBMClassifier, dict, dict]:
     return model, calibration, metrics
 
 
+# ---------------------------------------------------------------- good news on the injury report
+#
+# The model reads only the logs, so a player out for weeks looks out until he plays:
+# missed_streak keeps him under 5% even when the report says he's back. A listing of
+# Probable, Available or Questionable on the latest report replaces the model for the
+# next game with how often players listed that way actually played it, measured from
+# past reports (next82.injury_history: the 5 PM report on days around each in-season
+# snapshot since 2019-20). Listings that aren't injuries (G League, two-way, not with
+# team) don't count as news: "Available" there says nothing about a return.
+#
+# Rates are measured on report seasons before the validation season, checked on the
+# validation season, then re-measured on both for the site; test seasons are scored once.
+
+CLEARED_STATUSES = ["Probable", "Available", "Questionable"]
+# Measured separately for players out this many team games or more ("long absent").
+LONG_ABSENCE_GAMES = in_season.OUT_STREAK_GAMES
+# Later games scored per cleared listing: the site shows about a week ahead.
+LATER_GAMES = 6
+# How later games after a cleared listing are predicted (chosen on the validation season):
+# "as_is" keeps the absence streak, "streak_0" predicts as if he'd just played,
+# "mixture" weighs the two by the next-game rate.
+LATER_GAME_METHOD = "streak_0"
+# A rate needs at least this many past listings to be used.
+MIN_RATE_LISTINGS = 30
+
+
+def history_listings() -> pd.DataFrame:
+    """Every player listing in the cached past reports: PLAYER_ID, status, injury_type, report_day."""
+    from next82 import injury_history
+
+    files = sorted(injury_history.CACHE_DIR.glob("*.parquet"))
+    rep = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files else pd.DataFrame(
+        columns=["PLAYER_ID", "status", "injury_type", "report_day"])
+    rep = rep[rep.PLAYER_ID.notna()].copy()
+    rep["PLAYER_ID"] = rep.PLAYER_ID.astype(int)
+    rep["report_day"] = pd.to_datetime(rep.report_day).astype("datetime64[us]")
+    return rep.drop_duplicates(["PLAYER_ID", "report_day"])[["PLAYER_ID", "status", "injury_type", "report_day"]]
+
+
+def match_listings(rows: pd.DataFrame, listings: pd.DataFrame) -> pd.DataFrame:
+    """Each listing with the player's next team game: the row on the report day or the day
+    after (the 5 PM report covers that night's games and some of the next day's).
+    Returns the listing columns plus `row` (index into rows), SEASON, played, missed_streak, long."""
+    r = rows[["SEASON", "PLAYER_ID", "GAME_DATE", "played", "missed_streak"]].assign(row=rows.index)
+    r = r.assign(GAME_DATE=r.GAME_DATE.astype("datetime64[us]")).sort_values("GAME_DATE")
+    m = pd.merge_asof(listings.sort_values("report_day"), r, left_on="report_day", right_on="GAME_DATE",
+                      by="PLAYER_ID", direction="forward", tolerance=pd.Timedelta(days=1))
+    m = m.dropna(subset=["row"]).astype({"row": int})
+    # Two reports before the same game: the later one is what's known the day before.
+    m = m.sort_values("report_day").drop_duplicates("row", keep="last")
+    m["long"] = m.missed_streak >= LONG_ABSENCE_GAMES
+    return m.reset_index(drop=True)
+
+
+def is_news(listings: pd.DataFrame) -> pd.Series:
+    """Good-news listings: cleared statuses, not a G League / two-way / not-with-team entry."""
+    return listings.status.isin(CLEARED_STATUSES) & (listings.injury_type.fillna("") != "not injury")
+
+
+def status_rates(matched: pd.DataFrame) -> dict:
+    """How often players listed each cleared status played the next game, by long absence."""
+    news = matched[is_news(matched)]
+    out = {}
+    for status in CLEARED_STATUSES:
+        part = news[news.status == status]
+        out[status] = {name: {"rate": float(g.played.mean()) if len(g) else None, "n": int(len(g))}
+                       for name, g in (("long_absent", part[part.long]), ("other", part[~part.long]))}
+    return out
+
+
+def rate_for(rates: dict, status: str, group: str = "long_absent") -> float | None:
+    """The measured rate for a status, or None if there's none from enough listings."""
+    entry = (rates or {}).get(status, {}).get(group) or {}
+    return entry.get("rate") if entry.get("n", 0) >= MIN_RATE_LISTINGS else None
+
+
+def later_rows(rows: pd.DataFrame, news: pd.DataFrame, k: int = LATER_GAMES) -> pd.DataFrame:
+    """For each good-news listing of a long-absent player, his next `k` team games after the
+    next one, with features as the site has them: the next game's, with only the schedule
+    features of each later game. Columns: FEATURES, played, SEASON, status, listing."""
+    out = []
+    by_stint = rows.groupby(["SEASON", "stint"]).groups
+    for i, n in enumerate(news.itertuples()):
+        base = rows.loc[n.row]
+        idx = by_stint[(base.SEASON, base.stint)]
+        later = rows.loc[idx]
+        later = later[later.GAME_DATE > base.GAME_DATE].sort_values("GAME_DATE").head(k)
+        if later.empty:
+            continue
+        part = pd.DataFrame({f: base[f] for f in FEATURES}, index=later.index)
+        part[SCHEDULE_FEATURES] = later[SCHEDULE_FEATURES]
+        part["played"], part["SEASON"], part["status"], part["listing"] = later.played, base.SEASON, n.status, i
+        out.append(part)
+    return pd.concat(out) if out else pd.DataFrame(columns=[*FEATURES, "played", "SEASON", "status", "listing"])
+
+
+def later_probability(later: pd.DataFrame, predict_fn, rates: dict, method: str) -> np.ndarray:
+    """Chances for later games after a cleared listing, by `method` (see LATER_GAME_METHOD)."""
+    as_is = predict_fn(later)
+    if method == "as_is":
+        return as_is
+    back = predict_fn(later.assign(missed_streak=0))
+    if method == "streak_0":
+        return back
+    q = later.status.map(lambda s: rate_for(rates, s)).astype(float).to_numpy()
+    return q * back + (1 - q) * as_is
+
+
+def measure_injury_status(rows: pd.DataFrame, predict_fn, score_test: bool = True) -> dict:
+    """Measure the good-news rates, check them and the later-game method on the validation
+    season, and (score_test) score the test seasons before and after."""
+    order = {s: i for i, s in enumerate(config.SEASONS)}
+    matched = match_listings(rows, history_listings())
+    season_idx = matched.SEASON.map(order)
+    val_idx = order[VALIDATION_SEASON]
+    fit_part, val_part = matched[season_idx < val_idx], matched[season_idx == val_idx]
+    test_part = matched[matched.SEASON.isin(TEST_SEASONS)]
+    fit_rates = status_rates(fit_part)
+    rates = status_rates(matched[season_idx <= val_idx])
+    model_p = lambda m: predict_fn(rows.loc[m.row])
+
+    def next_game_check(part, r, group):
+        sel = part[is_news(part) & (part.long if group == "long_absent" else ~part.long)]
+        y = sel.played.to_numpy()
+        if not len(sel):
+            return {"n": 0}
+        q = sel.status.map(lambda s: rate_for(r, s, group)).astype(float).to_numpy()
+        return {"n": int(len(sel)), "log_loss_model": log_loss(model_p(sel), y), "log_loss_rate": log_loss(q, y),
+                "model_mean": float(model_p(sel).mean()), "rate_mean": float(q.mean()), "actual": float(y.mean())}
+
+    def later_check(part, r):
+        later = later_rows(rows, part[is_news(part) & part.long])
+        y = later.played.to_numpy().astype(int)
+        return {"n": int(len(later)), "actual": float(y.mean()) if len(y) else None,
+                **{m: log_loss(later_probability(later, predict_fn, r, m), y) for m in ("as_is", "streak_0", "mixture")}}
+
+    out = {
+        "report_seasons": sorted(matched.SEASON.unique()),
+        "long_absence_games": LONG_ABSENCE_GAMES,
+        "rates": rates,
+        "rates_seasons": sorted(matched[season_idx <= val_idx].SEASON.unique()),
+        "validation": {
+            "fit_seasons": sorted(fit_part.SEASON.unique()), "season": VALIDATION_SEASON,
+            "fit_rates": fit_rates,
+            "next_game": {g: next_game_check(val_part, fit_rates, g) for g in ("long_absent", "other")},
+            "later_games": later_check(val_part, fit_rates),
+        },
+        "later_game_method": LATER_GAME_METHOD,
+    }
+    if score_test:
+        out["test"] = score_injury_status(rows, matched, test_part, predict_fn, rates)
+    return out
+
+
+def score_injury_status(rows, matched, test_part, predict_fn, rates) -> dict:
+    """Test seasons, before (model, Out listings near 0) and after (plus good news for long-absent
+    players). Next game: every test row; the report history covers about half the days, so
+    rows without a listing keep the model either way. Later games: the games after each
+    long-absent good-news listing, predicted as the site does (next game's features)."""
+    test = rows[rows.SEASON.isin(TEST_SEASONS)]
+    y = test.played.to_numpy()
+    before = predict_fn(test)
+    pos = pd.Series(np.arange(len(test)), index=test.index)
+    out_rows = pos[test_part.loc[test_part.status == "Out", "row"]].to_numpy()
+    before[out_rows] = OUT_PROBABILITY
+    after = before.copy()
+    news = test_part[is_news(test_part) & test_part.long & test_part.status.map(lambda s: rate_for(rates, s) is not None).astype(bool)]
+    after[pos[news.row].to_numpy()] = news.status.map(lambda s: rate_for(rates, s)).astype(float).to_numpy()
+    hit = pos[news.row].to_numpy()
+    later = later_rows(rows, news)
+    y_later = later.played.to_numpy().astype(int)
+    later_before = later_probability(later, predict_fn, rates, "as_is")
+    later_after = later_probability(later, predict_fn, rates, LATER_GAME_METHOD)
+    summary = lambda p, yy: {"log_loss": log_loss(p, yy), "ece": ece(p, yy), "calibration": calibration_bins(p, yy)}
+    return {
+        "rows": int(len(test)),
+        "next_game": {"before": summary(before, y), "after": summary(after, y)},
+        "changed_next_games": {"n": int(len(hit)), "actual": float(y[hit].mean()) if len(hit) else None,
+                               "before": log_loss(before[hit], y[hit]) if len(hit) else None,
+                               "after": log_loss(after[hit], y[hit]) if len(hit) else None,
+                               "mean_before": float(before[hit].mean()) if len(hit) else None,
+                               "mean_after": float(after[hit].mean()) if len(hit) else None},
+        "later_games": {"n": int(len(later)), "actual": float(y_later.mean()) if len(y_later) else None,
+                        "before": summary(later_before, y_later) if len(later) else None,
+                        "after": summary(later_after, y_later) if len(later) else None},
+    }
+
+
 def save_chart(bins: list[dict], path=CHART_PATH):
     """Reliability chart: predicted chance vs. share that played, on the test seasons."""
     import matplotlib
@@ -478,13 +669,63 @@ def save_chart(bins: list[dict], path=CHART_PATH):
     plt.close(fig)
 
 
-def main():
+def add_injury_status(metrics: dict, rows: pd.DataFrame, predict_fn) -> dict:
+    """Measure the good-news rates (measure_injury_status) into the metrics, with their gate:
+    on the test seasons, neither the next games nor the later games may score worse."""
+    status = measure_injury_status(rows, predict_fn)
+    t = status["test"]
+    nxt, later = t["next_game"], t["later_games"]
+    long_n = [status["rates"][s]["long_absent"]["n"] for s in CLEARED_STATUSES]
+    passed = (nxt["after"]["log_loss"] <= nxt["before"]["log_loss"]
+              and (later["n"] == 0 or later["after"]["log_loss"] <= later["before"]["log_loss"])
+              and min(long_n) >= MIN_RATE_LISTINGS)
+    metrics["injury_status"] = status
+    metrics["gates"]["injury_status"] = {
+        "passed": bool(passed), "value": nxt["after"]["log_loss"],
+        "detail": (f"test log loss with good-news statuses vs. {nxt['before']['log_loss']:.4f} without; later games "
+                   f"{later['after']['log_loss']:.4f} vs. {later['before']['log_loss']:.4f}; "
+                   f"each rate from {MIN_RATE_LISTINGS}+ listings"),
+    }
+    metrics["all_passed"] = all(g["passed"] for g in metrics["gates"].values())
+    return metrics
+
+
+def print_injury_status(status: dict):
+    r, v, t = status["rates"], status["validation"], status["test"]
+    print(f"\nGood news on the injury report (rates from {status['rates_seasons'][0]} to {status['rates_seasons'][-1]}):")
+    for s in CLEARED_STATUSES:
+        a, o = r[s]["long_absent"], r[s]["other"]
+        print(f"  {s}: long absent {a['rate']:.1%} of {a['n']}, everyone else {o['rate']:.1%} of {o['n']}")
+    n = v["next_game"]["long_absent"]
+    print(f"  validation {v['season']} next game ({n['n']} listings): log loss {n['log_loss_model']:.4f} model, "
+          f"{n['log_loss_rate']:.4f} rate")
+    lg = v["later_games"]
+    print(f"  validation later games ({lg['n']}): as is {lg['as_is']:.4f}, streak 0 {lg['streak_0']:.4f}, "
+          f"mixture {lg['mixture']:.4f} -> {status['later_game_method']}")
+    for name in ("next_game", "later_games"):
+        b, a = t[name]["before"], t[name]["after"]
+        print(f"  test {name}: log loss {b['log_loss']:.4f} -> {a['log_loss']:.4f}, ECE {b['ece']:.4f} -> {a['ece']:.4f}")
+
+
+def main(injury_status_only: bool = False):
+    if injury_status_only:
+        # The saved model and rows: only the good-news measurement (and its gate) is redone.
+        rows = pd.read_parquet(ROWS_PATH)
+        booster, calibration, metrics = load_model()
+        metrics = add_injury_status(metrics, rows, lambda r: calibrated(booster.predict(r[FEATURES]), calibration))
+        METRICS_PATH.write_text(json.dumps(metrics, indent=2, default=float) + "\n")
+        print_injury_status(metrics["injury_status"])
+        g = metrics["gates"]["injury_status"]
+        print(f"  {'PASS' if g['passed'] else 'FAIL'} injury_status: {g['value']} ({g['detail']})")
+        print(f"All gates passed: {metrics['all_passed']}")
+        return
     print("Building player-game rows")
     rows, counts = build_rows()
     ROWS_PATH.parent.mkdir(parents=True, exist_ok=True)
     rows.to_parquet(ROWS_PATH, index=False)
     model, calibration, metrics = evaluate(rows)
     metrics["counts"] = counts
+    metrics = add_injury_status(metrics, rows, lambda r: calibrated(raw_probability(model, r), calibration))
     model.booster_.save_model(str(MODEL_PATH))
     METRICS_PATH.write_text(json.dumps(metrics, indent=2, default=float) + "\n")
     save_chart(metrics["test"]["calibration"])
@@ -495,13 +736,10 @@ def main():
     print(f"  ECE {t['ece']:.4f} (uncalibrated {t['ece_uncalibrated']:.4f}); accuracy {t['accuracy']:.3f}, AUC {t['auc']:.3f}")
     print(f"  season totals: average miss {t['season_total_mae']:.2f} games ({t['season_total_players']} players) "
           f"vs. season model {t['season_model_mae']:.1f}")
+    print_injury_status(metrics["injury_status"])
     for name, g in metrics["gates"].items():
         print(f"  {'PASS' if g['passed'] else 'FAIL'} {name}: {g['value']} ({g['detail']})")
     print(f"All gates passed: {metrics['all_passed']}")
-
-
-if __name__ == "__main__":
-    main()
 
 
 # ---------------------------------------------------------------- live predictions (daily refresh)
@@ -578,18 +816,63 @@ def predict(rows: pd.DataFrame, booster: lgb.Booster, calibration: dict) -> np.n
     return calibrated(booster.predict(rows[FEATURES]), calibration)
 
 
-def apply_injury_status(rows: pd.DataFrame, p: np.ndarray, listed_out: set, earliest_return: pd.Series) -> tuple[np.ndarray, list]:
-    """The live injury status on top of the model: listed Out on the latest report -> the next
-    game is near 0; an expected return date -> every game before it is near 0; after that, the
-    model. Returns the probabilities and why each was overridden (None if not)."""
+def news_status(rows: pd.DataFrame, listing: pd.DataFrame | None, rates: dict | None) -> np.ndarray:
+    """Per row, the good-news status (Probable, Available, Questionable) of a long-absent player
+    on the latest report, or None. As in the measured history: an injury listing (not G League,
+    two-way or not with team), from the day of the player's next game or the day before, while
+    he has missed LONG_ABSENCE_GAMES or more team games, and the status has a measured rate.
+    Applies to all his upcoming rows.
+    listing: PLAYER_ID, status, injury_type, report_day (one row per player)."""
+    out = np.full(len(rows), None, dtype=object)
+    if listing is None or listing.empty or rows.empty:
+        return out
+    news = listing[is_news(listing) & listing.PLAYER_ID.notna()]
+    news = news[news.status.map(lambda s: rate_for(rates, s) is not None).astype(bool)]
+    if news.empty:
+        return out
+    news = news.assign(PLAYER_ID=news.PLAYER_ID.astype(int)).drop_duplicates("PLAYER_ID", keep="last").set_index("PLAYER_ID")
+    nxt = rows[rows.next].set_index("PLAYER_ID")
+    for player, r in nxt.iterrows():
+        if player not in news.index or r.missed_streak < LONG_ABSENCE_GAMES:
+            continue
+        day = pd.Timestamp(news.at[player, "report_day"]).normalize()
+        if r.GAME_DATE - pd.Timedelta(days=1) <= day <= r.GAME_DATE:
+            out[(rows.PLAYER_ID == player).to_numpy()] = news.at[player, "status"]
+    return out
+
+
+def assume_back(rows: pd.DataFrame, news: np.ndarray) -> pd.DataFrame:
+    """Rows to predict: after good news, later games are predicted as if the player had just
+    played (missed_streak 0; chosen on the validation season, see LATER_GAME_METHOD)."""
+    if LATER_GAME_METHOD != "streak_0" or rows.empty:
+        return rows
+    later = pd.notna(news) & ~rows.next.to_numpy(dtype=bool)
+    return rows.assign(missed_streak=np.where(later, 0, rows.missed_streak))
+
+
+def apply_injury_status(rows: pd.DataFrame, p: np.ndarray, listed_out: set, earliest_return: pd.Series,
+                        news: np.ndarray | None = None, rates: dict | None = None) -> tuple[np.ndarray, list]:
+    """The live injury status on top of the model: an expected return date -> every game before
+    it is near 0; listed Out on the latest report -> the next game is near 0; a long-absent
+    player listed Probable, Available or Questionable (news, from news_status) -> the next game
+    gets how often such players played (rates, measured from past reports), and later games
+    say they assume he's back. Otherwise the model. Returns the probabilities and why each was
+    overridden (None if not)."""
     p = np.asarray(p, dtype=float).copy()
     reasons: list = [None] * len(rows)
+    news = news if news is not None else np.full(len(rows), None, dtype=object)
     for i, r in enumerate(rows.itertuples()):
         back = earliest_return.get(r.PLAYER_ID)
+        status = news[i]
+        rate = rate_for(rates or {}, status) if pd.notna(status) else None
         if pd.notna(back) and r.GAME_DATE < pd.Timestamp(back):
             p[i], reasons[i] = OUT_PROBABILITY, "return date"
         elif r.next and r.PLAYER_ID in listed_out:
             p[i], reasons[i] = OUT_PROBABILITY, "injury report"
+        elif rate is not None and r.next:
+            p[i], reasons[i] = rate, f"injury report: {status}"
+        elif rate is not None:
+            reasons[i] = f"after injury report: {status}"
     return p, reasons
 
 
@@ -607,3 +890,9 @@ def priors_from_forecasts(forecasts: pd.DataFrame) -> pd.DataFrame:
 def week_end(today: pd.Timestamp) -> pd.Timestamp:
     """The Sunday ending today's fantasy week (Monday to Sunday)."""
     return today + pd.Timedelta(days=6 - today.weekday())
+
+
+if __name__ == "__main__":
+    import sys
+
+    main(injury_status_only="--injury-status" in sys.argv[1:])

@@ -110,6 +110,83 @@ def test_an_expected_return_date_zeroes_games_before_it_then_the_model_takes_ove
     assert 0 <= gl.OUT_PROBABILITY <= 0.05
 
 
+# Measured rates as saved in models/game_level_metrics.json (made-up values).
+RATES = {s: {"long_absent": {"rate": r, "n": 100}, "other": {"rate": 0.9, "n": 1000}}
+         for s, r in [("Probable", 0.7), ("Available", 0.72), ("Questionable", 0.5)]}
+NO_RETURN = pd.Series(dtype=object)
+
+
+def upcoming(player=7, streak=16, dates=("2026-12-01", "2026-12-03", "2026-12-05")):
+    return pd.DataFrame({"PLAYER_ID": player, "GAME_DATE": [D(d) for d in dates], "missed_streak": streak,
+                         "next": [True] + [False] * (len(dates) - 1)})
+
+
+def report(status, player=7, day="2026-12-01", injury_type="strain"):
+    return pd.DataFrame({"PLAYER_ID": [float(player)], "status": [status], "injury_type": [injury_type],
+                         "report_day": [D(day)]})
+
+
+def test_a_long_absent_player_listed_probable_gets_the_measured_rate_not_under_5_percent():
+    rows = upcoming()
+    news = gl.news_status(rows, report("Probable"), RATES)
+    model = [0.043, 0.043, 0.043]  # what the absence streak alone gives
+    p, why = gl.apply_injury_status(rows, model, set(), NO_RETURN, news, RATES)
+    assert p[0] == 0.7 and why[0] == "injury report: Probable"
+    # Later games keep the model's numbers (predicted as if back), labeled with the reason.
+    assert why[1:] == ["after injury report: Probable"] * 2
+    assert gl.assume_back(rows, news).missed_streak.tolist() == [16, 0, 0]
+
+
+def test_good_news_needs_a_long_absence_a_fresh_injury_listing_and_a_measured_rate():
+    model = [0.9, 0.9, 0.9]
+    # Not long absent: the model already knows he's playing.
+    assert pd.isna(gl.news_status(upcoming(streak=1), report("Probable"), RATES)).all()
+    # A stale listing (before his last game) or a G League / two-way entry isn't news.
+    assert pd.isna(gl.news_status(upcoming(), report("Available", day="2026-11-25"), RATES)).all()
+    assert pd.isna(gl.news_status(upcoming(), report("Available", injury_type="not injury"), RATES)).all()
+    # Doubtful isn't good news; a rate from too few listings isn't used.
+    assert pd.isna(gl.news_status(upcoming(), report("Doubtful"), RATES)).all()
+    few = {**RATES, "Probable": {"long_absent": {"rate": 0.7, "n": gl.MIN_RATE_LISTINGS - 1}}}
+    assert pd.isna(gl.news_status(upcoming(), report("Probable"), few)).all()
+    # Without news nothing changes.
+    rows = upcoming()
+    p, why = gl.apply_injury_status(rows, model, set(), NO_RETURN, gl.news_status(rows, None, RATES), RATES)
+    assert p.tolist() == model and why == [None] * 3
+
+
+def test_out_and_return_date_overrides_still_win_over_good_news():
+    rows = upcoming()
+    news = np.array(["Questionable"] * 3, dtype=object)  # as if the listing were good news
+    p, why = gl.apply_injury_status(rows, [0.04] * 3, {7}, NO_RETURN, news, RATES)
+    assert p[0] == gl.OUT_PROBABILITY and why[0] == "injury report"
+    back = pd.Series({7: D("2026-12-04")})
+    p, why = gl.apply_injury_status(rows, [0.04, 0.6, 0.6], set(), back, news, RATES)
+    assert p.tolist() == [gl.OUT_PROBABILITY, gl.OUT_PROBABILITY, 0.6]
+    assert why == ["return date", "return date", "after injury report: Questionable"]
+
+
+def test_a_player_not_on_the_report_is_unchanged():
+    rows = pd.concat([upcoming(7), upcoming(8)], ignore_index=True)
+    news = gl.news_status(rows, report("Probable", player=7), RATES)
+    p, why = gl.apply_injury_status(rows, [0.04] * 6, set(), NO_RETURN, news, RATES)
+    assert p[3:].tolist() == [0.04] * 3 and why[3:] == [None] * 3
+    assert gl.assume_back(rows, news).missed_streak.tolist()[3:] == [16, 16, 16]
+
+
+def test_measured_rates_come_from_past_listings_by_status_and_absence():
+    rows = pd.DataFrame({"SEASON": "2022-23", "PLAYER_ID": [1, 2, 3, 4], "GAME_DATE": [D("2023-01-02")] * 4,
+                         "played": [1, 0, 1, 1], "missed_streak": [10, 10, 0, 10]})
+    listings = pd.DataFrame({"PLAYER_ID": [1, 2, 3, 4], "status": ["Probable", "Probable", "Probable", "Available"],
+                             "injury_type": ["strain", "sprain", "strain", "not injury"],
+                             "report_day": pd.to_datetime(["2023-01-01", "2023-01-02", "2023-01-02", "2023-01-01"])})
+    matched = gl.match_listings(rows, listings).sort_values("PLAYER_ID")
+    assert len(matched) == 4 and matched.long.tolist() == [True, True, False, True]
+    r = gl.status_rates(matched)
+    assert r["Probable"]["long_absent"] == {"rate": 0.5, "n": 2}
+    assert r["Probable"]["other"] == {"rate": 1.0, "n": 1}
+    assert r["Available"]["long_absent"]["n"] == 0  # a two-way listing isn't counted
+
+
 def test_fantasy_week_ends_on_sunday():
     assert gl.week_end(D("2026-11-19")) == D("2026-11-22")  # a Thursday
     assert gl.week_end(D("2026-11-22")) == D("2026-11-22")
@@ -173,6 +250,20 @@ def test_gate_not_suspiciously_good():
     assert t["accuracy"] <= gl.MAX_PLAUSIBLE_ACCURACY and t["auc"] <= gl.MAX_PLAUSIBLE_AUC
     # Playing or not is hard to call a day ahead; a much lower loss than this would mean leakage.
     assert t["log_loss"] > 0.25
+
+
+@needs_metrics
+def test_gate_good_news_rates_measured_off_the_test_seasons_and_no_worse_on_them():
+    s = metrics["injury_status"]
+    assert not set(s["rates_seasons"]) & set(gl.TEST_SEASONS) and max(s["rates_seasons"]) == gl.VALIDATION_SEASON
+    assert max(s["validation"]["fit_seasons"]) < gl.VALIDATION_SEASON
+    for status in gl.CLEARED_STATUSES:
+        assert s["rates"][status]["long_absent"]["n"] >= gl.MIN_RATE_LISTINGS
+        assert 0.05 < s["rates"][status]["long_absent"]["rate"] < 1
+    t = s["test"]
+    assert t["next_game"]["after"]["log_loss"] <= t["next_game"]["before"]["log_loss"]
+    assert t["later_games"]["after"]["log_loss"] <= t["later_games"]["before"]["log_loss"]
+    assert metrics["gates"]["injury_status"]["passed"]
 
 
 @needs_metrics
